@@ -84,12 +84,16 @@ async def query_knowledge(
 ):
     query_text = payload.get("query", "").strip()
     top_k = payload.get("top_k", 3)
-    threshold = payload.get("threshold", 0.35)
+    threshold = payload.get("threshold", 0.30)
 
     if not query_text:
         raise HTTPException(status_code=400, detail="Query parameter is required.")
 
-    # Fetch all chunks
+    # 1. Fetch all documents and chunks
+    doc_res = await db.execute(select(KnowledgeDocument))
+    all_docs = doc_res.scalars().all()
+    doc_map = {d.id: (d.title, d.category) for d in all_docs}
+
     res = await db.execute(select(DocumentChunk))
     chunks = res.scalars().all()
 
@@ -105,12 +109,37 @@ async def query_knowledge(
 
     matches = GroundedRAGEngine.search_similar(query_text, chunk_dicts, top_k=top_k, threshold=threshold)
 
-    # Check hallucination guardrail: if best match is below 0.40, report ungrounded
-    is_grounded = bool(matches and matches[0]["similarity"] >= 0.45)
+    # Attach document metadata to each match
+    for m in matches:
+        doc_id = m.get("document_id")
+        if doc_id in doc_map:
+            m["document_title"] = doc_map[doc_id][0]
+            m["category"] = doc_map[doc_id][1]
+        else:
+            m["document_title"] = "Zensar Enterprise Policy"
+            m["category"] = "POLICY"
+
+    # Check hallucination guardrail: if best match is below 0.35, report ungrounded
+    is_grounded = bool(matches and matches[0]["similarity"] >= 0.35)
+
+    # Form formatted chunks list for frontend compatibility
+    formatted_chunks = [
+        {
+            "chunk_index": m["chunk_index"],
+            "chunk_text": m["content"],
+            "content": m["content"],
+            "similarity": m["similarity"],
+            "doc_title": m.get("document_title", "Zensar Enterprise Policy"),
+            "category": m.get("category", "POLICY"),
+            "document_id": m.get("document_id")
+        }
+        for m in matches
+    ]
 
     return {
         "query": query_text,
         "is_grounded": is_grounded,
         "matches": matches,
+        "chunks": formatted_chunks,
         "guardrail_status": "GROUNDED_POLICY" if is_grounded else "POLICY_GAP_ESCALATION_REQUIRED"
     }

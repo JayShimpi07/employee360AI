@@ -463,9 +463,9 @@ async def harper_chat(
         for c in chunks
     ]
 
-    matches = GroundedRAGEngine.search_similar(user_message, chunk_dicts, top_k=3, threshold=0.35)
+    matches = GroundedRAGEngine.search_similar(user_message, chunk_dicts, top_k=3, threshold=0.30)
 
-    if matches and matches[0]["similarity"] >= 0.40:
+    if matches and matches[0]["similarity"] >= 0.38:
         top_match = matches[0]
         # Look up document title
         doc_res = await db.execute(select(KnowledgeDocument).where(KnowledgeDocument.id == top_match["document_id"]))

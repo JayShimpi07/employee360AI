@@ -213,29 +213,52 @@ export const AIAgentView: React.FC = () => {
 
             {queryResult && (
               <div style={{ marginTop: '18px', borderTop: '1px solid #e2e8f0', paddingTop: '14px' }}>
-                <div style={{ fontSize: '0.78rem', fontWeight: 700, color: '#0f172a', marginBottom: '8px' }}>
-                  Retrieved Snippets ({queryResult.chunks?.length || 0}):
-                </div>
-                {queryResult.chunks?.map((c: any, i: number) => (
-                  <div
-                    key={i}
-                    style={{
-                      background: '#f8fafc',
-                      border: '1px solid #e2e8f0',
-                      borderRadius: '6px',
-                      padding: '10px',
-                      fontSize: '0.78rem',
-                      marginBottom: '8px',
-                    }}
-                  >
-                    <div style={{ fontWeight: 700, color: '#2563eb', marginBottom: '4px' }}>
-                      {c.doc_title || 'Handbook'} (Similarity: {Math.round(c.similarity * 100)}%)
-                    </div>
-                    <div style={{ color: '#334155', fontStyle: 'italic' }}>
-                      "{c.chunk_text}"
-                    </div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
+                  <div style={{ fontSize: '0.78rem', fontWeight: 700, color: '#0f172a' }}>
+                    Retrieved Snippets ({(queryResult.chunks || queryResult.matches || []).length}):
                   </div>
-                ))}
+                  <span
+                    className={`badge ${queryResult.is_grounded ? 'badge-emerald' : 'badge-rose'}`}
+                    style={{ fontSize: '0.68rem' }}
+                  >
+                    {queryResult.is_grounded ? '✓ Grounded Policy' : '⚠️ Policy Gap'}
+                  </span>
+                </div>
+
+                {((queryResult.chunks || queryResult.matches || []) as any[]).length === 0 ? (
+                  <div style={{ padding: '12px', background: '#fffbeb', borderRadius: '6px', fontSize: '0.78rem', color: '#92400e' }}>
+                    No matching policy chunks exceeded confidence threshold (0.30). Guardrail prevented hallucination.
+                  </div>
+                ) : (
+                  ((queryResult.chunks || queryResult.matches || []) as any[]).map((c: any, i: number) => {
+                    const simPercent = Math.round((c.similarity || 0) * 100);
+                    return (
+                      <div
+                        key={i}
+                        style={{
+                          background: '#f8fafc',
+                          border: '1px solid #e2e8f0',
+                          borderRadius: '6px',
+                          padding: '10px',
+                          fontSize: '0.78rem',
+                          marginBottom: '8px',
+                        }}
+                      >
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '4px' }}>
+                          <span style={{ fontWeight: 700, color: '#2563eb' }}>
+                            {c.doc_title || c.document_title || 'Zensar Enterprise Policy'}
+                          </span>
+                          <span style={{ fontWeight: 700, color: simPercent >= 50 ? '#16a34a' : '#d97706' }}>
+                            Similarity: {simPercent}%
+                          </span>
+                        </div>
+                        <div style={{ color: '#334155', fontStyle: 'italic', lineHeight: 1.4 }}>
+                          "{c.chunk_text || c.content}"
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
               </div>
             )}
           </div>

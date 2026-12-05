@@ -43,6 +43,7 @@ export const CandidateInterview: React.FC<CandidateInterviewProps> = ({
   const [isMicMuted, setIsMicMuted] = useState(false);
   const [candidateSpeechText, setCandidateSpeechText] = useState('');
   const [isRecording, setIsRecording] = useState(false);
+  const [speechError, setSpeechError] = useState<string | null>(null);
   const [wsConnected, setWsConnected] = useState(false);
 
   // Proctoring Pipeline State (PS2)
@@ -56,6 +57,17 @@ export const CandidateInterview: React.FC<CandidateInterviewProps> = ({
   const recognitionRef = useRef<any>(null);
   const audioContextRef = useRef<AudioContext | null>(null);
   const turnsEndRef = useRef<HTMLDivElement | null>(null);
+  const isMicMutedRef = useRef(false);
+  const shouldListenRef = useRef(true);
+  const stepRef = useRef(step);
+
+  useEffect(() => {
+    stepRef.current = step;
+  }, [step]);
+
+  useEffect(() => {
+    isMicMutedRef.current = isMicMuted;
+  }, [isMicMuted]);
 
   // Fetch recent active invites on verify step for 1-click test entry
   useEffect(() => {
@@ -372,40 +384,110 @@ export const CandidateInterview: React.FC<CandidateInterviewProps> = ({
   };
 
   // Speech Recognition (Candidate Microphone)
+  const startListening = () => {
+    if (isMicMutedRef.current) {
+      toggleMic();
+      return;
+    }
+    shouldListenRef.current = true;
+    if (recognitionRef.current) {
+      try {
+        recognitionRef.current.start();
+        setIsRecording(true);
+        setSpeechError(null);
+      } catch (e) {
+        // Recognition might already be running
+      }
+    } else {
+      initSpeechRecognition();
+    }
+  };
+
+  const stopListening = () => {
+    shouldListenRef.current = false;
+    if (recognitionRef.current) {
+      try {
+        recognitionRef.current.stop();
+      } catch (e) {}
+    }
+    setIsRecording(false);
+  };
+
   const initSpeechRecognition = () => {
     const SpeechRecognition = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
-    if (SpeechRecognition) {
-      const recognition = new SpeechRecognition();
-      recognition.continuous = true;
-      recognition.interimResults = true;
-      recognition.lang = 'en-US';
+    if (!SpeechRecognition) {
+      setSpeechError('Web Speech API is not supported in this browser. Please use Chrome or Edge, or type your answer.');
+      return;
+    }
 
-      recognition.onstart = () => {
-        setIsRecording(true);
-      };
-
-      recognition.onresult = (event: any) => {
-        let transcript = '';
-        for (let i = event.resultIndex; i < event.results.length; i++) {
-          transcript += event.results[i][0].transcript;
-        }
-        setCandidateSpeechText(transcript);
-      };
-
-      recognition.onerror = (e: any) => {
-        console.warn('Speech recognition event:', e.error);
-      };
-
-      recognition.onend = () => {
-        setIsRecording(false);
-      };
-
-      recognitionRef.current = recognition;
+    if (recognitionRef.current) {
       try {
-        recognition.start();
-      } catch (e) {
-        // Ignore duplicate start
+        recognitionRef.current.abort();
+      } catch (e) {}
+    }
+
+    const recognition = new SpeechRecognition();
+    recognition.continuous = true;
+    recognition.interimResults = true;
+    recognition.lang = 'en-US';
+    recognition.maxAlternatives = 1;
+
+    recognition.onstart = () => {
+      setIsRecording(true);
+      setSpeechError(null);
+    };
+
+    recognition.onresult = (event: any) => {
+      let finalTranscript = '';
+      let interimTranscript = '';
+      for (let i = 0; i < event.results.length; i++) {
+        const item = event.results[i];
+        if (item.isFinal) {
+          finalTranscript += item[0].transcript + ' ';
+        } else {
+          interimTranscript += item[0].transcript;
+        }
       }
+      const combined = (finalTranscript + interimTranscript).trim();
+      if (combined) {
+        setCandidateSpeechText(combined);
+      }
+    };
+
+    recognition.onerror = (e: any) => {
+      console.warn('Speech recognition event:', e.error);
+      if (e.error === 'not-allowed') {
+        setSpeechError('Microphone access blocked. Please allow mic permissions in your browser bar.');
+        setIsRecording(false);
+      } else if (e.error === 'network') {
+        setSpeechError('Speech network connection temporarily lost. You can type your response below.');
+      } else if (e.error === 'no-speech') {
+        // Normal pause while candidate thinks
+      }
+    };
+
+    recognition.onend = () => {
+      setIsRecording(false);
+      // Auto-restart if we should still be listening, not muted, and still in interview room
+      if (shouldListenRef.current && !isMicMutedRef.current && stepRef.current === 'room') {
+        setTimeout(() => {
+          if (shouldListenRef.current && !isMicMutedRef.current && stepRef.current === 'room') {
+            try {
+              recognition.start();
+            } catch (err) {
+              // Ignore if already active
+            }
+          }
+        }, 250);
+      }
+    };
+
+    recognitionRef.current = recognition;
+    shouldListenRef.current = true;
+    try {
+      recognition.start();
+    } catch (e) {
+      // Ignore duplicate start
     }
   };
 
@@ -435,15 +517,34 @@ export const CandidateInterview: React.FC<CandidateInterviewProps> = ({
     );
 
     setCandidateSpeechText('');
+
+    // Reset speech recognition session so results start clean for the next answer
+    if (recognitionRef.current && shouldListenRef.current && !isMicMutedRef.current) {
+      try {
+        recognitionRef.current.abort();
+      } catch (e) {}
+    }
   };
 
   // Toggle Microphone
   const toggleMic = () => {
+    const willBeMuted = !isMicMuted;
+    setIsMicMuted(willBeMuted);
+    isMicMutedRef.current = willBeMuted;
+
     if (mediaStreamRef.current) {
       mediaStreamRef.current.getAudioTracks().forEach((track) => {
-        track.enabled = !track.enabled;
+        track.enabled = !willBeMuted;
       });
-      setIsMicMuted(!isMicMuted);
+    }
+
+    if (willBeMuted) {
+      stopListening();
+    } else {
+      if (audioContextRef.current && audioContextRef.current.state === 'suspended') {
+        audioContextRef.current.resume();
+      }
+      startListening();
     }
   };
 
@@ -970,35 +1071,152 @@ export const CandidateInterview: React.FC<CandidateInterviewProps> = ({
 
             {/* Bottom Microphone Control Bar */}
             <div style={{ marginTop: '16px', paddingTop: '16px', borderTop: '1px solid var(--border-subtle)' }}>
-              {/* Real-time Candidate Speech Preview */}
+              {/* Prominent warning if candidate's mic is muted */}
+              {isMicMuted && (
+                <div style={{
+                  marginBottom: '10px',
+                  padding: '8px 14px',
+                  background: '#fef2f2',
+                  border: '1px solid #fecaca',
+                  borderRadius: '6px',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  color: '#991b1b',
+                  fontSize: '0.84rem',
+                }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                    <span style={{ fontSize: '1.1rem' }}>🔇</span>
+                    <span><strong>Your microphone is currently muted.</strong> Click Unmute to speak into the interview room.</span>
+                  </div>
+                  <button
+                    className="btn-danger"
+                    onClick={toggleMic}
+                    style={{ padding: '4px 12px', fontSize: '0.78rem', cursor: 'pointer' }}
+                  >
+                    Unmute Mic Now
+                  </button>
+                </div>
+              )}
+
+              {/* Speech Error Banner if any */}
+              {speechError && (
+                <div style={{
+                  marginBottom: '10px',
+                  padding: '8px 12px',
+                  background: '#fffbeb',
+                  border: '1px solid #fde68a',
+                  borderRadius: '6px',
+                  color: '#92400e',
+                  fontSize: '0.82rem',
+                }}>
+                  ⚠️ {speechError}
+                </div>
+              )}
+
+              {/* Real-time Candidate Speech Preview & Input */}
               <div style={{ display: 'flex', gap: '10px', alignItems: 'center' }}>
-                <input
-                  type="text"
-                  value={candidateSpeechText}
-                  onChange={(e) => setCandidateSpeechText(e.target.value)}
-                  onKeyDown={(e) => { if (e.key === 'Enter') handleSendCandidateTurn(); }}
-                  placeholder="Speak naturally into your microphone (or type response)..."
-                  style={{ flex: 1 }}
-                />
+                <div style={{ position: 'relative', flex: 1, display: 'flex', alignItems: 'center' }}>
+                  <input
+                    type="text"
+                    value={candidateSpeechText}
+                    onChange={(e) => setCandidateSpeechText(e.target.value)}
+                    onKeyDown={(e) => { if (e.key === 'Enter') handleSendCandidateTurn(); }}
+                    placeholder={
+                      isMicMuted
+                        ? 'Mic is muted — type response here or click Unmute...'
+                        : isRecording
+                        ? 'Listening to your voice... (or type response)'
+                        : 'Speak naturally into microphone (or type response)...'
+                    }
+                    style={{
+                      width: '100%',
+                      paddingRight: '60px',
+                      borderColor: isRecording ? '#2563eb' : undefined,
+                      boxShadow: isRecording ? '0 0 0 2px rgba(37, 99, 235, 0.15)' : undefined,
+                    }}
+                  />
+                  {/* Real-time Audio Level & Pulse Indicator */}
+                  <div
+                    style={{
+                      position: 'absolute',
+                      right: '12px',
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: '5px',
+                      pointerEvents: 'none',
+                    }}
+                  >
+                    <span
+                      style={{
+                        width: '8px',
+                        height: '8px',
+                        borderRadius: '50%',
+                        background: isMicMuted ? '#ef4444' : isRecording ? '#22c55e' : '#f59e0b',
+                        boxShadow: isRecording ? '0 0 8px #22c55e' : 'none',
+                        transition: 'all 0.15s ease',
+                      }}
+                    />
+                    <span style={{ fontSize: '0.70rem', color: isMicMuted ? '#ef4444' : '#64748b', fontWeight: 700 }}>
+                      {isMicMuted ? 'MUTED' : `${audioLevel}%`}
+                    </span>
+                  </div>
+                </div>
+
                 <button
                   className="btn-primary"
                   onClick={handleSendCandidateTurn}
                   disabled={!candidateSpeechText.trim()}
-                  style={{ padding: '9px 18px' }}
+                  style={{ padding: '9px 18px', whiteSpace: 'nowrap' }}
                 >
                   Send Response →
                 </button>
+
                 <button
-                  className="btn-secondary"
+                  className={isMicMuted ? 'btn-danger' : 'btn-secondary'}
                   onClick={toggleMic}
-                  style={{ padding: '9px 14px', color: isMicMuted ? '#dc2626' : 'inherit' }}
-                  title="Toggle Microphone"
+                  style={{
+                    padding: '9px 14px',
+                    whiteSpace: 'nowrap',
+                    fontWeight: 600,
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '6px',
+                    background: isMicMuted ? '#fee2e2' : undefined,
+                    color: isMicMuted ? '#b91c1c' : undefined,
+                    borderColor: isMicMuted ? '#fca5a5' : undefined,
+                  }}
+                  title={isMicMuted ? 'Unmute Microphone' : 'Mute Microphone'}
                 >
-                  {isMicMuted ? 'Mic Muted 🔇' : 'Mic Active 🎙️'}
+                  {isMicMuted ? '🔇 Unmute Mic' : '🎙️ Mute Mic'}
                 </button>
               </div>
-              <div style={{ fontSize: '0.72rem', color: 'var(--text-dim)', marginTop: '8px', textAlign: 'center' }}>
-                Microphone speech is automatically transcribed in real time. Press 'Send Response' after completing your spoken answer.
+
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '8px', fontSize: '0.73rem', color: 'var(--text-dim)' }}>
+                <span>
+                  {isMicMuted
+                    ? 'Microphone is currently disabled. Click "Unmute Mic" to speak.'
+                    : isRecording
+                    ? '🟢 Voice recognition active — speak naturally into your mic.'
+                    : '🟡 Voice recognizer standing by. Start speaking or click to wake up.'}
+                </span>
+                {!isMicMuted && !isRecording && (
+                  <button
+                    type="button"
+                    onClick={startListening}
+                    style={{
+                      border: 'none',
+                      background: 'transparent',
+                      color: '#2563eb',
+                      fontWeight: 700,
+                      cursor: 'pointer',
+                      fontSize: '0.73rem',
+                      textDecoration: 'underline',
+                    }}
+                  >
+                    Wake Up Mic Recognition 🎙️
+                  </button>
+                )}
               </div>
             </div>
           </div>
